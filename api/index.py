@@ -8,6 +8,7 @@ import re
 import time
 from typing import List
 
+import psycopg2
 from fastapi import FastAPI, Request
 from telegram import Update
 from telegram.constants import ParseMode
@@ -19,16 +20,13 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
-from upstash_redis import Redis
 
 # ================= CONFIG =================
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
 
-# Upstash Redis (Vercel Storage ချိတ်ရင် Env variable အလိုအလျောက်ဝင်ပါမယ်)
-REDIS_URL = os.environ.get("UPSTASH_REDIS_REST_URL") or os.environ.get("KV_REST_API_URL", "")
-REDIS_TOKEN = os.environ.get("UPSTASH_REDIS_REST_TOKEN") or os.environ.get("KV_REST_API_TOKEN", "")
-redis = Redis(url=REDIS_URL, token=REDIS_TOKEN) if REDIS_URL and REDIS_TOKEN else None
+# Neon ချိတ်ရင် Vercel Environment Variables ထဲ အလိုအလျောက် ဝင်ပါမယ်
+DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL", "")
 
 # ကိုယ်သုံးချင်တဲ့ Premium Emoji ID တွေနဲ့ Fallback Emoji တွေ ထည့်ပါ
 PREMIUM_EMOJIS = [
@@ -41,25 +39,83 @@ PREMIUM_EMOJIS = [
 # ==========================================
 
 app = FastAPI()
+_db_initialized = False
 
 
-# --- DATABASE (Upstash Redis) ---
-def save_user(user_id: int) -> None:
-    if redis:
-        redis.sadd("bot_users", str(user_id))
+# --- DATABASE (Neon PostgreSQL) ---
+def get_conn():
+    return psycopg2.connect(DATABASE_URL)
+
+
+def init_db() -> None:
+    global _db_initialized
+    if _db_initialized or not DATABASE_URL:
+        return
+    conn = get_conn()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        user_id BIGINT PRIMARY KEY,
+                        username TEXT,
+                        first_name TEXT,
+                        joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+        _db_initialized = True
+    finally:
+        conn.close()
+
+
+def save_user(user_id: int, username: str | None, first_name: str | None) -> None:
+    if not DATABASE_URL:
+        return
+    init_db()
+    conn = get_conn()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO users (user_id, username, first_name)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        username = EXCLUDED.username,
+                        first_name = EXCLUDED.first_name
+                    """,
+                    (user_id, username or "", first_name or ""),
+                )
+    finally:
+        conn.close()
 
 
 def get_all_users() -> List[int]:
-    if not redis:
+    if not DATABASE_URL:
         return []
-    members = redis.smembers("bot_users") or []
-    return [int(uid) for uid in members]
+    init_db()
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT user_id FROM users")
+            return [row[0] for row in cur.fetchall()]
+    finally:
+        conn.close()
 
 
 def get_user_count() -> int:
-    if not redis:
+    if not DATABASE_URL:
         return 0
-    return int(redis.scard("bot_users") or 0)
+    init_db()
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM users")
+            return int(cur.fetchone()[0])
+    finally:
+        conn.close()
 
 
 # --- CALCULATOR ENGINE ---
@@ -131,8 +187,9 @@ def get_random_premium_emoji() -> str:
 
 # --- BOT HANDLERS ---
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_user:
-        save_user(update.effective_user.id)
+    user = update.effective_user
+    if user:
+        save_user(user.id, user.username, user.first_name)
 
     emoji = get_random_premium_emoji()
     await update.message.reply_text(
@@ -225,8 +282,9 @@ async def calc_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not update.message or not update.message.text:
         return
 
-    if update.effective_user:
-        save_user(update.effective_user.id)
+    user = update.effective_user
+    if user:
+        save_user(user.id, user.username, user.first_name)
 
     calc_result = calculate(update.message.text)
     if not calc_result:
@@ -255,7 +313,7 @@ def create_bot_app() -> Application:
 # --- FASTAPI ROUTES (VERCEL) ---
 @app.get("/")
 async def home():
-    return {"status": "ok", "message": "Calculator Bot is running on Vercel!"}
+    return {"status": "ok", "message": "Calculator Bot is running on Vercel with Neon!"}
 
 
 @app.post("/webhook")
