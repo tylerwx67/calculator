@@ -329,6 +329,7 @@ async def telegram_webhook(request: Request):
 
 
 @app.get("/set_webhook")
+@app.get("/api/set_webhook")
 async def set_webhook(request: Request):
     if not BOT_TOKEN:
         return {"ok": False, "error": "BOT_TOKEN not set"}
