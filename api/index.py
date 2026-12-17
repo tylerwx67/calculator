@@ -312,15 +312,24 @@ def create_bot_app() -> Application:
 
 # --- FASTAPI ROUTES (VERCEL) ---
 @app.get("/")
-@app.get("/api")
-@app.get("/api/index")
-async def home():
+@app.get("/{path:path}")
+async def handle_get(request: Request, path: str = ""):
+    if "set_webhook" in path or request.query_params.get("set") == "1":
+        if not BOT_TOKEN:
+            return {"ok": False, "error": "BOT_TOKEN not set"}
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+        webhook_url = f"https://{host}/webhook"
+        ptb_app = create_bot_app()
+        async with ptb_app:
+            await ptb_app.bot.set_webhook(url=webhook_url)
+        return {"ok": True, "webhook_url": webhook_url}
+
     return {"status": "ok", "message": "Calculator Bot is running on Vercel with Neon!"}
 
 
-@app.post("/webhook")
-@app.post("/api/webhook")
-async def telegram_webhook(request: Request):
+@app.post("/")
+@app.post("/{path:path}")
+async def telegram_webhook(request: Request, path: str = ""):
     if not BOT_TOKEN:
         return {"ok": False, "error": "BOT_TOKEN not set"}
     data = await request.json()
@@ -329,16 +338,3 @@ async def telegram_webhook(request: Request):
         update = Update.de_json(data, ptb_app.bot)
         await ptb_app.process_update(update)
     return {"ok": True}
-
-
-@app.get("/set_webhook")
-@app.get("/api/set_webhook")
-async def set_webhook(request: Request):
-    if not BOT_TOKEN:
-        return {"ok": False, "error": "BOT_TOKEN not set"}
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
-    webhook_url = f"https://{host}/webhook"
-    ptb_app = create_bot_app()
-    async with ptb_app:
-        await ptb_app.bot.set_webhook(url=webhook_url)
-    return {"ok": True, "webhook_url": webhook_url}
