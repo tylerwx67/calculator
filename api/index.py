@@ -312,11 +312,14 @@ def create_bot_app() -> Application:
 
 # --- FASTAPI ROUTES (VERCEL) ---
 @app.get("/")
+@app.get("/api")
+@app.get("/api/index")
 async def home():
     return {"status": "ok", "message": "Calculator Bot is running on Vercel with Neon!"}
 
 
 @app.post("/webhook")
+@app.post("/api/webhook")
 async def telegram_webhook(request: Request):
     if not BOT_TOKEN:
         return {"ok": False, "error": "BOT_TOKEN not set"}
